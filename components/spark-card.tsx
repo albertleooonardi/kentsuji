@@ -8,8 +8,9 @@ interface SparkCardProps {
 export function SparkCard({ sparkContent, userName }: SparkCardProps) {
     // Default content if no spark generated yet
     const defaultContent = {
+        icon: '⚡',
         title: 'Welcome to KENTSUJI',
-        content: `Start creating content to unlock personalized insights. Your AI companion will analyze your patterns and deliver strategic recommendations tailored to your creative flow.`,
+        message: `Start creating content to unlock personalized insights. Your AI companion will analyze your patterns and deliver strategic recommendations tailored to your creative flow.`,
         generated_at: new Date().toISOString(),
     }
 
@@ -19,8 +20,8 @@ export function SparkCard({ sparkContent, userName }: SparkCardProps) {
         <div className="bg-black text-white border-2 border-black p-8">
             <div className="flex items-start justify-between mb-4">
                 <div className="flex items-center gap-2">
-                    <span className="text-2xl">⚡</span>
-                    <h2 className="text-xl font-bold uppercase">Spark</h2>
+                    <span className="text-3xl">{content.icon}</span>
+                    <h2 className="text-xl font-bold uppercase">Daily Spark</h2>
                 </div>
                 {sparkContent && (
                     <p className="mono text-xs opacity-60">
@@ -34,7 +35,7 @@ export function SparkCard({ sparkContent, userName }: SparkCardProps) {
                     {content.title}
                 </h3>
                 <p className="text-base leading-relaxed opacity-90">
-                    {content.content}
+                    {content.message}
                 </p>
             </div>
 

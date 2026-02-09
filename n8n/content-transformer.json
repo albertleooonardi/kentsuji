@@ -1,0 +1,171 @@
+{
+    "name": "KENTSUJI - Content Transformer Webhook",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "kentsuji-transform",
+                "options": {}
+            },
+            "id": "webhook-trigger",
+            "name": "Webhook Trigger",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                250,
+                300
+            ],
+            "webhookId": "kentsuji-content-transformer"
+        },
+        {
+            "parameters": {
+                "jsCode": "// Extract data from webhook body\nconst body = $input.first().json.body;\n\nconst userId = body.user_id;\nconst originalContent = body.original_content;\nconst contentType = body.content_type; // 'thread', 'script', or 'summary'\n\n// Define transformation prompts based on content type\nconst prompts = {\n  thread: `You are a social media expert specializing in Twitter/X threads.\n\nOriginal Content:\n${originalContent}\n\nTask: Transform this into an engaging Twitter thread (5-10 tweets).\n\nRules:\n1. Start with a hook that grabs attention\n2. Break down into bite-sized, numbered tweets\n3. Use line breaks for readability\n4. End with a strong call-to-action or conclusion\n5. Keep each tweet under 280 characters\n6. Use emojis sparingly but effectively\n\nFormat:\n1/ [First tweet - the hook]\n\n2/ [Second tweet]\n\n3/ [Third tweet]\n...\n\nOutput ONLY the transformed thread, no explanations.`,\n  \n  script: `You are a video script writer creating engaging content for YouTube/TikTok.\n\nOriginal Content:\n${originalContent}\n\nTask: Transform this into a compelling video script.\n\nFormat:\n[HOOK] - Opening 3-5 seconds to grab attention\n[INTRO] - Brief introduction\n[MAIN CONTENT] - Core message broken into 3-5 key points\n[CALL TO ACTION] - What viewers should do next\n[OUTRO] - Closing statement\n\nRules:\n1. Write in a conversational, speaking tone\n2. Include [VISUAL] cues where relevant\n3. Keep it engaging and dynamic\n4. Aim for 60-90 seconds of content\n\nOutput ONLY the script, no explanations.`,\n  \n  summary: `You are a content strategist creating executive summaries.\n\nOriginal Content:\n${originalContent}\n\nTask: Create a clear, actionable summary.\n\nFormat:\n## Key Insights\n- [Main point 1]\n- [Main point 2]\n- [Main point 3]\n\n## Core Message\n[2-3 sentence distillation]\n\n## Action Items\n- [Actionable takeaway 1]\n- [Actionable takeaway 2]\n\nRules:\n1. Be concise and precise\n2. Focus on actionable insights\n3. Use bullet points\n4. Highlight the most important information\n\nOutput ONLY the summary in the format above.`\n};\n\nconst prompt = prompts[contentType] || prompts.summary;\n\nreturn {\n  user_id: userId,\n  original_content: originalContent,\n  content_type: contentType,\n  transformation_prompt: prompt\n};"
+            },
+            "id": "prepare-prompt",
+            "name": "Prepare Transformation Prompt",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                470,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "model": "gemini-1.5-flash",
+                "prompt": "={{ $json.transformation_prompt }}",
+                "options": {
+                    "temperature": 0.7
+                }
+            },
+            "id": "transform-with-gemini",
+            "name": "Transform with Gemini",
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                690,
+                300
+            ],
+            "credentials": {
+                "googleGeminiOAuth2Api": {
+                    "id": "2",
+                    "name": "Google Gemini API"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Get transformation result\nconst geminiResponse = $input.first().json.response;\nconst previousData = $input.item(1).json;\n\nreturn {\n  user_id: previousData.user_id,\n  original_content: previousData.original_content,\n  transformed_content: geminiResponse.trim(),\n  content_type: previousData.content_type\n};"
+            },
+            "id": "format-response",
+            "name": "Format Response Data",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                910,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "=INSERT INTO kentsuji_generations (user_id, original_content, transformed_content, content_type, status) VALUES ('{{ $json.user_id }}', '{{ $json.original_content.replace(/'/g, \"''\") }}', '{{ $json.transformed_content.replace(/'/g, \"''\") }}', '{{ $json.content_type }}', 'completed') RETURNING *",
+                "options": {}
+            },
+            "id": "save-to-database",
+            "name": "Save to Database",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.4,
+            "position": [
+                1130,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "1",
+                    "name": "Supabase Postgres"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ { \"success\": true, \"transformed_content\": $('Format Response Data').item.json.transformed_content, \"content_type\": $('Format Response Data').item.json.content_type, \"generation_id\": $json.id } }}",
+                "options": {}
+            },
+            "id": "respond-to-webhook",
+            "name": "Respond to Webhook",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                1350,
+                300
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Prepare Transformation Prompt",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Prepare Transformation Prompt": {
+            "main": [
+                [
+                    {
+                        "node": "Transform with Gemini",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Transform with Gemini": {
+            "main": [
+                [
+                    {
+                        "node": "Format Response Data",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Format Response Data": {
+            "main": [
+                [
+                    {
+                        "node": "Save to Database",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Save to Database": {
+            "main": [
+                [
+                    {
+                        "node": "Respond to Webhook",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": [],
+    "triggerCount": 1,
+    "updatedAt": "2026-02-09T14:28:00.000Z",
+    "versionId": "1"
+}

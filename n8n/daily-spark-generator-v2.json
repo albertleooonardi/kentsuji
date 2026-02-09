@@ -1,0 +1,192 @@
+{
+    "name": "KENTSUJI - Daily Spark Generator (v2 with Logging)",
+    "nodes": [
+        {
+            "parameters": {
+                "rule": {
+                    "interval": [
+                        {
+                            "triggerAtHour": 0
+                        }
+                    ]
+                }
+            },
+            "id": "schedule-trigger",
+            "name": "Schedule Trigger",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1.1,
+            "position": [
+                250,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "SELECT id, email, interests_tags, full_name FROM profiles WHERE interests_tags IS NOT NULL AND array_length(interests_tags, 1) > 0",
+                "options": {}
+            },
+            "id": "get-all-users",
+            "name": "Get All Users",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.4,
+            "position": [
+                470,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "1",
+                    "name": "Supabase Postgres"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "batchSize": 1,
+                "options": {}
+            },
+            "id": "split-in-batches",
+            "name": "Loop Over Users",
+            "type": "n8n-nodes-base.splitInBatches",
+            "typeVersion": 3,
+            "position": [
+                690,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "model": "gemini-1.5-flash",
+                "prompt": "=You are a creative inspiration bot for content creators using KENTSUJI.\n\nUser's interests: {{ $json.interests_tags.join(', ') }}\nUser's name: {{ $json.full_name || 'there' }}\n\nCreate a brief, inspiring message (2-3 sentences) that will motivate them to create content today. Be specific to their interests and encouraging.\n\nFormat your response ONLY as valid JSON (no markdown, no code blocks):\n{\n  \"title\": \"Your Catchy Title (max 40 chars)\",\n  \"message\": \"Your inspiring message here (2-3 sentences)\",\n  \"icon\": \"✨\"\n}",
+                "options": {
+                    "temperature": 0.9
+                }
+            },
+            "id": "generate-spark",
+            "name": "Generate Spark with Gemini",
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                910,
+                300
+            ],
+            "credentials": {
+                "googleGeminiOAuth2Api": {
+                    "id": "2",
+                    "name": "Google Gemini API"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Parse Gemini response with comprehensive error logging\nconst geminiResponse = $input.first().json.response;\nconst userData = $input.item(1).json;\n\n// LOG 1: Log the raw Gemini response\nconsole.log('========== GEMINI RAW RESPONSE START ==========');\nconsole.log('User ID:', userData.id);\nconsole.log('User Email:', userData.email);\nconsole.log('Raw Response Type:', typeof geminiResponse);\nconsole.log('Raw Response:', geminiResponse);\nconsole.log('========== GEMINI RAW RESPONSE END ==========');\n\nlet sparkContent;\n\ntry {\n  // Try to parse as JSON directly\n  sparkContent = JSON.parse(geminiResponse);\n  console.log('✅ Successfully parsed as direct JSON');\n} catch (e) {\n  console.log('⚠️ Direct JSON parse failed:', e.message);\n  \n  // If that fails, try to extract JSON from markdown code blocks\n  const jsonMatch = geminiResponse.match(/```json\\n([\\s\\S]*?)\\n```/) || \n                    geminiResponse.match(/```\\n([\\s\\S]*?)\\n```/);\n  \n  if (jsonMatch) {\n    console.log('📦 Found JSON in markdown code block');\n    try {\n      sparkContent = JSON.parse(jsonMatch[1]);\n      console.log('✅ Successfully parsed from markdown block');\n    } catch (e2) {\n      console.error('❌ Failed to parse extracted JSON:', e2.message);\n      console.error('Extracted content:', jsonMatch[1]);\n      throw new Error(`Failed to parse Gemini response: ${e2.message}`);\n    }\n  } else {\n    console.log('⚠️ No markdown blocks found, trying to clean and parse...');\n    // Last resort: try to parse the whole thing\n    try {\n      sparkContent = JSON.parse(geminiResponse.trim());\n      console.log('✅ Successfully parsed after trim');\n    } catch (e3) {\n      console.error('❌ ALL PARSING ATTEMPTS FAILED');\n      console.error('Final error:', e3.message);\n      console.error('Response length:', geminiResponse.length);\n      console.error('First 200 chars:', geminiResponse.substring(0, 200));\n      throw new Error(`Cannot parse Gemini response: ${e3.message}. Check logs for raw response.`);\n    }\n  }\n}\n\n// LOG 2: Log the parsed content\nconsole.log('========== PARSED SPARK CONTENT ==========');\nconsole.log(JSON.stringify(sparkContent, null, 2));\nconsole.log('==========================================');\n\n// Validate the parsed content has required fields\nif (!sparkContent.title || !sparkContent.message) {\n  console.error('❌ VALIDATION ERROR: Missing required fields');\n  console.error('Has title:', !!sparkContent.title);\n  console.error('Has message:', !!sparkContent.message);\n  throw new Error('Parsed content missing required fields (title or message)');\n}\n\nconsole.log('✅ Validation passed for user:', userData.email);\n\nreturn {\n  user_id: userData.id,\n  spark_content: sparkContent\n};"
+            },
+            "id": "parse-json",
+            "name": "Parse JSON Response",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1130,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "=UPDATE profiles SET daily_spark_content = '{{ JSON.stringify($json.spark_content) }}'::jsonb, updated_at = NOW() WHERE id = '{{ $json.user_id }}'",
+                "options": {}
+            },
+            "id": "update-profile",
+            "name": "Update User Profile",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.4,
+            "position": [
+                1350,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "1",
+                    "name": "Supabase Postgres"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Schedule Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Get All Users",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Get All Users": {
+            "main": [
+                [
+                    {
+                        "node": "Loop Over Users",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Loop Over Users": {
+            "main": [
+                [
+                    {
+                        "node": "Generate Spark with Gemini",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Generate Spark with Gemini": {
+            "main": [
+                [
+                    {
+                        "node": "Parse JSON Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse JSON Response": {
+            "main": [
+                [
+                    {
+                        "node": "Update User Profile",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Update User Profile": {
+            "main": [
+                [
+                    {
+                        "node": "Loop Over Users",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": [],
+    "triggerCount": 1,
+    "updatedAt": "2026-02-09T12:32:00.000Z",
+    "versionId": "2"
+}

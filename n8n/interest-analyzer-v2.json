@@ -1,0 +1,203 @@
+{
+    "name": "KENTSUJI - Interest Analyzer (v2 with Logging)",
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "POST",
+                "path": "kentsuji-interests",
+                "options": {}
+            },
+            "id": "webhook-trigger",
+            "name": "Webhook",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                250,
+                300
+            ],
+            "webhookId": "kentsuji-interest-analyzer"
+        },
+        {
+            "parameters": {
+                "model": "gemini-1.5-flash",
+                "prompt": "=Analyze the following content and extract 3-5 relevant interest tags (single words or short phrases). Focus on topics, industries, content types, and themes.\n\nContent Type: {{ $json.body.transformation_type }}\nContent: {{ $json.body.content }}\n\nReturn ONLY a valid JSON array of tags (no markdown, no code blocks), like:\n[\"marketing\", \"AI\", \"productivity\", \"tech\"]",
+                "options": {
+                    "temperature": 0.3
+                }
+            },
+            "id": "analyze-interests",
+            "name": "Analyze with Gemini",
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                470,
+                300
+            ],
+            "credentials": {
+                "googleGeminiOAuth2Api": {
+                    "id": "2",
+                    "name": "Google Gemini API"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Parse Gemini response to get new tags with comprehensive logging\nconst geminiResponse = $input.first().json.response;\nconst webhookData = $input.item(1).json.body;\nconst userId = webhookData.user_id;\n\n// LOG 1: Log the raw Gemini response\nconsole.log('========== GEMINI RAW RESPONSE START ==========');\nconsole.log('User ID:', userId);\nconsole.log('Content Type:', webhookData.transformation_type);\nconsole.log('Raw Response Type:', typeof geminiResponse);\nconsole.log('Raw Response:', geminiResponse);\nconsole.log('========== GEMINI RAW RESPONSE END ==========');\n\nlet newTags;\n\ntry {\n  // Try to parse as JSON directly\n  newTags = JSON.parse(geminiResponse);\n  console.log('✅ Successfully parsed as direct JSON');\n} catch (e) {\n  console.log('⚠️ Direct JSON parse failed:', e.message);\n  \n  // If that fails, try to extract JSON from markdown code blocks\n  const jsonMatch = geminiResponse.match(/```json\\n([\\s\\S]*?)\\n```/) || \n                    geminiResponse.match(/```\\n([\\s\\S]*?)\\n```/) ||\n                    geminiResponse.match(/\\[.*\\]/);\n  \n  if (jsonMatch) {\n    console.log('📦 Found JSON pattern');\n    try {\n      const cleanedJson = jsonMatch[0].replace(/```json\\n|```\\n|```/g, '');\n      newTags = JSON.parse(cleanedJson);\n      console.log('✅ Successfully parsed from pattern match');\n    } catch (e2) {\n      console.error('❌ Failed to parse extracted JSON:', e2.message);\n      console.error('Extracted content:', jsonMatch[0]);\n      console.log('⚠️ Falling back to empty array');\n      newTags = [];\n    }\n  } else {\n    console.error('❌ No JSON pattern found in response');\n    console.error('Response length:', geminiResponse.length);\n    console.error('First 200 chars:', geminiResponse.substring(0, 200));\n    console.log('⚠️ Falling back to empty array');\n    newTags = [];\n  }\n}\n\n// LOG 2: Log the parsed tags\nconsole.log('========== PARSED TAGS ==========');\nconsole.log('Tags array:', JSON.stringify(newTags));\nconsole.log('Tags count:', newTags.length);\nconsole.log('Is array:', Array.isArray(newTags));\nconsole.log('=================================');\n\n// Validate it's an array\nif (!Array.isArray(newTags)) {\n  console.error('❌ VALIDATION ERROR: Result is not an array');\n  console.error('Type:', typeof newTags);\n  console.error('Value:', newTags);\n  console.log('⚠️ Converting to empty array');\n  newTags = [];\n}\n\nconsole.log('✅ Returning', newTags.length, 'tags for user:', userId);\n\nreturn {\n  user_id: userId,\n  new_tags: newTags\n};"
+            },
+            "id": "parse-tags",
+            "name": "Parse New Tags",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                690,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "=SELECT interests_tags FROM profiles WHERE id = '{{ $json.user_id }}'",
+                "options": {}
+            },
+            "id": "get-current-tags",
+            "name": "Get Current Tags",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.4,
+            "position": [
+                910,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "1",
+                    "name": "Supabase Postgres"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "// Get data from previous nodes\nconst newTagsData = $input.item(1).json;\nconst currentTagsData = $input.first().json;\n\n// Get current tags (may be null)\nconst currentTags = currentTagsData.interests_tags || [];\nconst newTags = newTagsData.new_tags || [];\n\nconsole.log('========== MERGING TAGS ==========');\nconsole.log('Current tags:', currentTags);\nconsole.log('New tags:', newTags);\n\n// Merge and deduplicate\nconst allTags = [...new Set([...currentTags, ...newTags])];\n\n// Limit to 10 most recent tags\nconst limitedTags = allTags.slice(-10);\n\nconsole.log('Merged tags:', limitedTags);\nconsole.log('==================================');\n\nreturn {\n  user_id: newTagsData.user_id,\n  merged_tags: limitedTags\n};"
+            },
+            "id": "merge-tags",
+            "name": "Merge Tags",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                1130,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "=UPDATE profiles SET interests_tags = ARRAY[{{ $json.merged_tags.map(t => `'${t}'`).join(', ') }}]::text[], updated_at = NOW() WHERE id = '{{ $json.user_id }}'",
+                "options": {}
+            },
+            "id": "update-tags",
+            "name": "Update User Tags",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.4,
+            "position": [
+                1350,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "1",
+                    "name": "Supabase Postgres"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ { \"success\": true, \"tags\": $json.merged_tags, \"message\": \"Interests updated successfully\" } }}",
+                "options": {}
+            },
+            "id": "respond-to-webhook",
+            "name": "Respond to Webhook",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                1570,
+                300
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook": {
+            "main": [
+                [
+                    {
+                        "node": "Analyze with Gemini",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Analyze with Gemini": {
+            "main": [
+                [
+                    {
+                        "node": "Parse New Tags",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse New Tags": {
+            "main": [
+                [
+                    {
+                        "node": "Get Current Tags",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Get Current Tags": {
+            "main": [
+                [
+                    {
+                        "node": "Merge Tags",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Merge Tags": {
+            "main": [
+                [
+                    {
+                        "node": "Update User Tags",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Update User Tags": {
+            "main": [
+                [
+                    {
+                        "node": "Respond to Webhook",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "tags": [],
+    "triggerCount": 1,
+    "updatedAt": "2026-02-09T12:32:00.000Z",
+    "versionId": "2"
+}

@@ -23,7 +23,7 @@
         {
             "parameters": {
                 "operation": "executeQuery",
-                "query": "SELECT id, email, interests_tags, full_name FROM profiles WHERE interests_tags IS NOT NULL AND array_length(interests_tags, 1) > 0",
+                "query": "SELECT id, email, full_name FROM profiles",
                 "options": {}
             },
             "id": "get-all-users",
@@ -57,19 +57,61 @@
         },
         {
             "parameters": {
-                "model": "gemini-1.5-flash",
-                "prompt": "=You are a creative inspiration bot for content creators using KENTSUJI.\n\nUser's interests: {{ $json.interests_tags.join(', ') }}\nUser's name: {{ $json.full_name || 'there' }}\n\nCreate a brief, inspiring message (2-3 sentences) that will motivate them to create content today. Be specific to their interests and encouraging.\n\nFormat your response ONLY as valid JSON (no markdown, no code blocks):\n{\n  \"title\": \"Your Catchy Title (max 40 chars)\",\n  \"message\": \"Your inspiring message here (2-3 sentences)\",\n  \"icon\": \"✨\"\n}",
-                "options": {
-                    "temperature": 0.9
-                }
+                "operation": "executeQuery",
+                "query": "=SELECT transformed_content, content_type, created_at FROM kentsuji_generations WHERE user_id = '{{ $json.id }}' AND status = 'completed' ORDER BY created_at DESC LIMIT 3",
+                "options": {}
             },
-            "id": "generate-spark",
-            "name": "Generate Spark with Gemini",
-            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
-            "typeVersion": 1,
+            "id": "get-user-kentsuji",
+            "name": "Get User Kentsuji Content",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.4,
             "position": [
                 910,
                 300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "1",
+                    "name": "Supabase Postgres"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "conditions": {
+                    "number": [
+                        {
+                            "value1": "={{ $input.all().length }}",
+                            "operation": "larger",
+                            "value2": 0
+                        }
+                    ]
+                }
+            },
+            "id": "check-kentsuji-exists",
+            "name": "Has Kentsuji?",
+            "type": "n8n-nodes-base.if",
+            "typeVersion": 2,
+            "position": [
+                1130,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "model": "gemini-1.5-flash",
+                "prompt": "=You are a mindful AI assistant that creates personalized daily inspiration based on transformed wisdom.\n\nUser's Name: {{ $('Loop Over Users').item.json.full_name || 'there' }}\n\nRecent Kentsuji (Transformed Wisdom):\n{{ $input.all().map((item, i) => `${i+1}. ${item.json.transformed_content}`).join('\\n') }}\n\nTask: Create a personalized daily spark - a short, inspiring reflection or affirmation based on the themes and wisdom in their kentsuji content above.\n\nFormat your response ONLY as valid JSON (no markdown, no code blocks):\n{\n  \"title\": \"A thoughtful, inspiring title (3-6 words)\",\n  \"message\": \"A meaningful reflection, quote, or affirmation (2-4 sentences). Make it personal, uplifting, and connected to their kentsuji themes.\",\n  \"icon\": \"🌟\"\n}",
+                "options": {
+                    "temperature": 0.8
+                }
+            },
+            "id": "generate-spark",
+            "name": "Generate Daily Spark",
+            "type": "@n8n/n8n-nodes-langchain.lmChatGoogleGemini",
+            "typeVersion": 1,
+            "position": [
+                1350,
+                280
             ],
             "credentials": {
                 "googleGeminiOAuth2Api": {
@@ -80,15 +122,15 @@
         },
         {
             "parameters": {
-                "jsCode": "// Parse Gemini response\nconst geminiResponse = $input.first().json.response;\nlet sparkContent;\n\ntry {\n  // Try to parse as JSON directly\n  sparkContent = JSON.parse(geminiResponse);\n} catch (e) {\n  // If that fails, try to extract JSON from markdown code blocks\n  const jsonMatch = geminiResponse.match(/```json\\n([\\s\\S]*?)\\n```/) || \n                    geminiResponse.match(/```\\n([\\s\\S]*?)\\n```/);\n  \n  if (jsonMatch) {\n    sparkContent = JSON.parse(jsonMatch[1]);\n  } else {\n    // Last resort: try to parse the whole thing\n    sparkContent = JSON.parse(geminiResponse.trim());\n  }\n}\n\n// Get user data from the original input\nconst userData = $input.item(1).json;\n\nreturn {\n  user_id: userData.id,\n  spark_content: sparkContent\n};"
+                "jsCode": "// Get Gemini response - try multiple possible locations\nconst inputData = $input.first().json;\nlet geminiResponse = inputData.response || inputData.text || inputData.output || inputData.content;\n\n// Debug: log what we received\nconsole.log('Input data:', JSON.stringify(inputData, null, 2));\nconsole.log('Gemini response:', geminiResponse);\n\n// If still undefined, throw a helpful error\nif (!geminiResponse) {\n  throw new Error('Could not find Gemini response. Available fields: ' + Object.keys(inputData).join(', '));\n}\n\nlet sparkContent;\n\ntry {\n  // Try to parse as JSON directly\n  sparkContent = JSON.parse(geminiResponse);\n} catch (e) {\n  // If that fails, try to extract JSON from markdown code blocks\n  const jsonMatch = geminiResponse.match(/```json\\n([\\s\\S]*?)\\n```/) || \n                    geminiResponse.match(/```\\n([\\s\\S]*?)\\n```/);\n  \n  if (jsonMatch) {\n    sparkContent = JSON.parse(jsonMatch[1]);\n  } else {\n    // Last resort: try to parse the whole thing\n    try {\n      sparkContent = JSON.parse(geminiResponse.trim());\n    } catch (parseError) {\n      // If all parsing fails, create a fallback\n      sparkContent = {\n        title: 'Daily Reflection',\n        message: geminiResponse.substring(0, 200),\n        icon: '🌟'\n      };\n    }\n  }\n}\n\n// Add generated_at timestamp\nsparkContent.generated_at = new Date().toISOString();\n\n// Get user data from the Loop Over Users node\nconst userData = $('Loop Over Users').item.json;\n\nreturn {\n  user_id: userData.id,\n  spark_content: sparkContent\n};"
             },
             "id": "parse-json",
-            "name": "Parse JSON Response",
+            "name": "Parse & Format Spark",
             "type": "n8n-nodes-base.code",
             "typeVersion": 2,
             "position": [
-                1130,
-                300
+                1570,
+                280
             ]
         },
         {
@@ -98,12 +140,12 @@
                 "options": {}
             },
             "id": "update-profile",
-            "name": "Update User Profile",
+            "name": "Save Daily Spark",
             "type": "n8n-nodes-base.postgres",
             "typeVersion": 2.4,
             "position": [
-                1350,
-                300
+                1790,
+                280
             ],
             "credentials": {
                 "postgres": {
@@ -140,36 +182,65 @@
             "main": [
                 [
                     {
-                        "node": "Generate Spark with Gemini",
+                        "node": "Get User Kentsuji Content",
                         "type": "main",
                         "index": 0
                     }
                 ]
             ]
         },
-        "Generate Spark with Gemini": {
+        "Get User Kentsuji Content": {
             "main": [
                 [
                     {
-                        "node": "Parse JSON Response",
+                        "node": "Has Kentsuji?",
                         "type": "main",
                         "index": 0
                     }
                 ]
             ]
         },
-        "Parse JSON Response": {
+        "Has Kentsuji?": {
             "main": [
                 [
                     {
-                        "node": "Update User Profile",
+                        "node": "Generate Daily Spark",
+                        "type": "main",
+                        "index": 0
+                    }
+                ],
+                [
+                    {
+                        "node": "Loop Over Users",
                         "type": "main",
                         "index": 0
                     }
                 ]
             ]
         },
-        "Update User Profile": {
+        "Generate Daily Spark": {
+            "main": [
+                [
+                    {
+                        "node": "Parse & Format Spark",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Parse & Format Spark": {
+            "main": [
+                [
+                    {
+                        "node": "Save Daily Spark",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Save Daily Spark": {
             "main": [
                 [
                     {
@@ -187,6 +258,6 @@
     "staticData": null,
     "tags": [],
     "triggerCount": 1,
-    "updatedAt": "2026-02-08T12:30:00.000Z",
-    "versionId": "1"
+    "updatedAt": "2026-02-09T12:58:00.000Z",
+    "versionId": "2"
 }

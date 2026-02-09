@@ -16,8 +16,9 @@ export type KentsujiGeneration = {
 }
 
 export type SparkContent = {
+    icon: string
     title: string
-    content: string
+    message: string
     generated_at: string
 }
 
